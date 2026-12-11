@@ -1,5 +1,5 @@
 {
-  description = "Quiet terminal polkit agent for run0 and other systemd tools";
+  description = "Root and polkit on a touch, asked on the terminal";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
@@ -23,9 +23,10 @@
         cargoLock.lockFile = ./Cargo.lock;
         postInstall = ''
           mv $out/bin/writ $out/bin/pkttyagent
+          ln -s pkttyagent $out/bin/grant
         '';
         meta = {
-          description = "Quiet terminal polkit agent for run0 and other systemd tools";
+          description = "Root and polkit on a touch, asked on the terminal";
           homepage = "https://github.com/jackboykin/writ";
           license = lib.licenses.mit;
           mainProgram = "pkttyagent";

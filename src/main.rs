@@ -14,6 +14,8 @@ use std::process::ExitCode;
 use std::sync::atomic::{AtomicI32, Ordering::SeqCst};
 
 mod dbus;
+mod grant;
+mod ssh;
 
 use dbus::{Bus, Call, Msg, Writer};
 
@@ -29,6 +31,19 @@ struct Options {
 }
 
 fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().collect();
+    let name = args.first().and_then(|a| a.rsplit('/').next());
+    if name == Some("grant") {
+        return match grant::main(&args[1..]) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                if !e.is_empty() {
+                    eprintln!("grant: {e}");
+                }
+                ExitCode::FAILURE
+            }
+        };
+    }
     let Some(opts) = options() else {
         eprintln!("{USAGE}");
         return ExitCode::from(126);
@@ -72,8 +87,16 @@ fn options() -> Option<Options> {
     (opts.process > 1).then_some(opts)
 }
 
-fn agent(opts: Options, tty: File) -> io::Result<()> {
+fn agent(opts: Options, mut tty: File) -> io::Result<()> {
     guard_signals();
+    // A lease lets polkit answer before it asks; a touch is quicker than a
+    // password, and without a key in the agent the password still works.
+    if !grant::valid() {
+        tty.write_all(b"touch to grant root for 4h\n")?;
+        if let Err(e) = grant::grant() {
+            tty.write_all(format!("{e}\n").as_bytes())?;
+        }
+    }
     let mut bus = Bus::system()?;
 
     let mut name = Writer::default();
