@@ -17,7 +17,7 @@ mod dbus;
 
 use dbus::{Bus, Call, Msg, Writer};
 
-const AGENT_PATH: &str = "/run0tty/Agent";
+const AGENT_PATH: &str = "/writ/Agent";
 const AGENT_INTERFACE: &str = "org.freedesktop.PolicyKit1.AuthenticationAgent";
 const POLKIT: &str = "org.freedesktop.PolicyKit1";
 const HELPER_SOCKET: &str = "/run/polkit/agent-helper.socket";

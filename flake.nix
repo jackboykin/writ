@@ -14,7 +14,7 @@
       pkgs = nixpkgs.legacyPackages.${system};
     in {
       default = pkgs.rustPlatform.buildRustPackage {
-        pname = "run0-tty";
+        pname = "writ";
         version = self.shortRev or self.dirtyShortRev or "dev";
         src = lib.fileset.toSource {
           root = ./.;
@@ -22,18 +22,18 @@
         };
         cargoLock.lockFile = ./Cargo.lock;
         postInstall = ''
-          mv $out/bin/run0-tty $out/bin/pkttyagent
+          mv $out/bin/writ $out/bin/pkttyagent
         '';
         meta = {
           description = "Quiet terminal polkit agent for run0 and other systemd tools";
-          homepage = "https://github.com/jackboykin/run0-tty";
+          homepage = "https://github.com/jackboykin/writ";
           license = lib.licenses.mit;
           mainProgram = "pkttyagent";
         };
       };
     });
 
-    overlays.default = final: _: {run0-tty = self.packages.${final.stdenv.hostPlatform.system}.default;};
+    overlays.default = final: _: {writ = self.packages.${final.stdenv.hostPlatform.system}.default;};
 
     formatter = forAllSystems (system: nixpkgs.legacyPackages.${system}.alejandra);
   };

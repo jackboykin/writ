@@ -1,4 +1,4 @@
-# run0-tty
+# writ
 
 A terminal polkit agent for run0, systemctl and the other systemd tools. It asks in the terminal, not in a desktop popup, with one quiet line:
 
@@ -11,7 +11,7 @@ password:
 $
 ```
 
-systemd tools start the first `pkttyagent` in `PATH` to answer their polkit queries. run0-tty installs itself under that name, in place of polkit's own, and answers even when a desktop's agent is running.
+systemd tools start the first `pkttyagent` in `PATH` to answer their polkit queries. writ installs itself under that name, in place of polkit's own, and answers even when a desktop's agent is running.
 
 polkit still remembers you between calls from the same terminal.
 
@@ -20,16 +20,16 @@ polkit still remembers you between calls from the same terminal.
 Put the package before polkit's `pkttyagent` in `PATH`:
 
 ```nix
-inputs.run0-tty = {
-  url = "github:jackboykin/run0-tty";
+inputs.writ = {
+  url = "github:jackboykin/writ";
   inputs.nixpkgs.follows = "nixpkgs";
 };
 
-nixpkgs.overlays = [inputs.run0-tty.overlays.default];
-users.users.YOU.packages = [pkgs.run0-tty];
+nixpkgs.overlays = [inputs.writ.overlays.default];
+users.users.YOU.packages = [pkgs.writ];
 ```
 
-`YOU` is your username. run0-tty requires polkit 124 or later and systemd 260 or later.
+`YOU` is your username. writ requires polkit 124 or later and systemd 260 or later.
 
 ## Behavior
 
