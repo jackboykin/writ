@@ -4,10 +4,11 @@
 //!   grant COMMAND...   for COMMAND alone, which runs as this very process
 //!   grant 30m          for any of your processes, a while, at most 4h
 //!
-//! Every lease ends with the boot.
+//! Every lease ends with the boot, and holds only for the user who wrote it.
 
 use std::fs;
 use std::io::{self, Write};
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -17,7 +18,10 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 
 use crate::ssh::{self, SIGNERS, keys, read};
 
+#[cfg(target_os = "linux")]
 const DIR: &str = "/run/grant";
+#[cfg(target_os = "macos")]
+const DIR: &str = "/var/run/grant";
 const LONGEST: u64 = 4 * 3600;
 const ONCE: u64 = 60;
 const CONTEXT: &[u8] = b"writ-grant\0";
@@ -51,19 +55,48 @@ pub fn main(args: &[String]) -> Result<(), String> {
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-struct Process {
+pub struct Process {
     pid: u32,
     start: u64,
+    user: u32,
 }
 
 impl Process {
+    #[cfg(target_os = "linux")]
     fn of(pid: u32) -> Option<Self> {
         let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
         // The name, field 2, may hold spaces and parentheses. Field 22 is
         // when the process started.
         let after = &stat[stat.rfind(')')? + 2..];
         let start = after.split(' ').nth(19)?.parse().ok()?;
-        Some(Self { pid, start })
+        let status = fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+        let uids = status.lines().find_map(|l| l.strip_prefix("Uid:"))?;
+        let user = uids.split_whitespace().next()?.parse().ok()?;
+        Some(Self { pid, start, user })
+    }
+
+    #[cfg(target_os = "macos")]
+    fn of(pid: u32) -> Option<Self> {
+        let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::zeroed();
+        let size = size_of::<libc::proc_bsdinfo>() as libc::c_int;
+        let n = unsafe {
+            libc::proc_pidinfo(
+                pid.try_into().ok()?,
+                libc::PROC_PIDTBSDINFO,
+                0,
+                info.as_mut_ptr().cast(),
+                size,
+            )
+        };
+        if n != size {
+            return None;
+        }
+        let info = unsafe { info.assume_init() };
+        Some(Self {
+            pid,
+            start: info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec,
+            user: info.pbi_ruid,
+        })
     }
 }
 
@@ -88,14 +121,22 @@ fn seconds(time: &str) -> Option<u64> {
     n.parse::<u64>().ok()?.checked_mul(scale)
 }
 
-fn valid(pid: u32) -> bool {
+pub fn valid(pid: u32) -> bool {
     let (Ok(signers), Ok(boot), Some(subject)) = (read(SIGNERS), boot(), Process::of(pid)) else {
         return false;
     };
     [None, Some(subject)]
         .into_iter()
-        .filter_map(|holder| read(&path(holder)).ok())
+        .filter_map(|holder| lease(&path(holder), subject.user))
         .any(|text| holds(&text, &signers, &boot, now(), subject))
+}
+
+fn lease(path: &str, user: u32) -> Option<String> {
+    let file = fs::File::open(path).ok()?;
+    if file.metadata().ok()?.uid() != user {
+        return None;
+    }
+    ssh::bounded(file).ok()
 }
 
 fn sign(secs: u64, holder: Option<Process>) -> Result<(), String> {
@@ -156,9 +197,33 @@ fn signed(terms: &str) -> Vec<u8> {
     [CONTEXT, terms.as_bytes()].concat()
 }
 
+#[cfg(target_os = "linux")]
 fn boot() -> Result<String, String> {
     let id = fs::read_to_string("/proc/sys/kernel/random/boot_id").map_err(|e| e.to_string())?;
     Ok(id.trim().to_owned())
+}
+
+#[cfg(target_os = "macos")]
+fn boot() -> Result<String, String> {
+    let mut id = [0u8; 64];
+    let mut len = id.len();
+    let r = unsafe {
+        libc::sysctlbyname(
+            c"kern.bootsessionuuid".as_ptr(),
+            id.as_mut_ptr().cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if r != 0 {
+        return Err(io::Error::last_os_error().to_string());
+    }
+    let id = std::ffi::CStr::from_bytes_until_nul(&id[..len]).map_err(|e| e.to_string())?;
+    match id.to_str().map(str::trim) {
+        Ok(id) if !id.is_empty() => Ok(id.to_owned()),
+        _ => Err("no boot session id".into()),
+    }
 }
 
 fn now() -> u64 {
@@ -178,6 +243,7 @@ mod tests {
     const ME: Process = Process {
         pid: 4242,
         start: 777,
+        user: 1000,
     };
 
     fn setup(until: u64, boot: &str) -> (String, String) {
@@ -245,15 +311,9 @@ mod tests {
     fn a_command_holds_alone() {
         let (lease, signers) = lease(&format!("{BOOT} {} 4242 777", NOW + 30));
         assert!(holds(&lease, &signers, BOOT, NOW, ME));
-        let reused = Process {
-            pid: 4242,
-            start: 778,
-        };
+        let reused = Process { start: 778, ..ME };
         assert!(!holds(&lease, &signers, BOOT, NOW, reused));
-        let other = Process {
-            pid: 4243,
-            start: 777,
-        };
+        let other = Process { pid: 4243, ..ME };
         assert!(!holds(&lease, &signers, BOOT, NOW, other));
     }
 

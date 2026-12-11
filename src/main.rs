@@ -14,8 +14,8 @@ use std::process::ExitCode;
 use std::sync::atomic::{AtomicI32, Ordering::SeqCst};
 
 mod dbus;
-mod grant;
-mod ssh;
+
+use writ::grant;
 
 use dbus::{Bus, Call, Msg, Writer};
 

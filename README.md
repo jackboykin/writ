@@ -27,7 +27,7 @@ $ grant 30m                          # one touch, for any of your commands, half
 $ grant --off
 ```
 
-The touch signs a lease. A command's lease holds only for that command's process, for at most a minute; a timed one holds as long as you say, in s, m or h, at most 4h. Both end with the boot. Your ssh agent, whatever `SSH_AUTH_SOCK` names, signs it, so when the agent is forwarded, the touch is asked of the machine you sit at.
+The touch signs a lease. A command's lease holds only for that command's process, for at most a minute; a timed one holds as long as you say, in s, m or h, at most 4h. Both end with the boot, and hold only for the user who wrote them. Your ssh agent, whatever `SSH_AUTH_SOCK` names, signs it, so when the agent is forwarded, the touch is asked of the machine you sit at.
 
 The keys that may sign are listed in `/etc/writ/signers`, one `authorized_keys` line each. List only keys that require a touch; for a smart card, set its touch policy to always. Leases live in `/run/grant`, a directory you own, and polkit honors them with a rule:
 
@@ -41,6 +41,12 @@ polkit.addRule(function(action, subject) {
     return polkit.Result.NOT_HANDLED;
   }
 });
+```
+
+Where sudo asks instead, as on macOS, a PAM module honors them. Put it first in sudo's stack, and make `/var/run/grant` at boot, owned by you:
+
+```
+auth       sufficient     /path/to/lib/pam/pam_writ.so
 ```
 
 ## Install

@@ -41,7 +41,10 @@ pub fn keys(signers: &str) -> Vec<Vec<u8>> {
 }
 
 pub fn read(path: &str) -> io::Result<String> {
-    let file = fs::File::open(path)?;
+    bounded(fs::File::open(path)?)
+}
+
+pub fn bounded(file: fs::File) -> io::Result<String> {
     if file.metadata()?.len() > MAX_FILE {
         return Err(io::Error::other("too large"));
     }
