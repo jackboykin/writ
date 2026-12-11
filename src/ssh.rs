@@ -2,12 +2,17 @@
 //! comes back. The agent is whatever SSH_AUTH_SOCK names, which a forward
 //! points at the machine you sit at.
 
+use std::fs;
 use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use p256::ecdsa::signature::Verifier;
 use sha2::{Digest, Sha256};
 
+pub const SIGNERS: &str = "/etc/writ/signers";
+const MAX_FILE: u64 = 1 << 16;
 const REQUEST_IDENTITIES: u8 = 11;
 const IDENTITIES_ANSWER: u8 = 12;
 const SIGN_REQUEST: u8 = 13;
@@ -15,11 +20,40 @@ const SIGN_RESPONSE: u8 = 14;
 const MAX_MESSAGE: usize = 1 << 18;
 const USER_PRESENT: u8 = 0x01;
 
+pub fn sign(data: &[u8]) -> Result<(Vec<u8>, Vec<u8>), String> {
+    let allowed = keys(&read(SIGNERS).map_err(|e| format!("{SIGNERS}: {e}"))?);
+    let mut agent = Agent::connect().map_err(|e| e.to_string())?;
+    let key = agent
+        .keys()
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .find(|k| allowed.contains(k))
+        .ok_or("no key in the ssh agent is a signer")?;
+    let sig = agent.sign(&key, data).map_err(|e| e.to_string())?;
+    Ok((key, sig))
+}
+
+pub fn keys(signers: &str) -> Vec<Vec<u8>> {
+    signers
+        .lines()
+        .filter_map(|line| BASE64.decode(line.split_whitespace().nth(1)?).ok())
+        .collect()
+}
+
+pub fn read(path: &str) -> io::Result<String> {
+    let file = fs::File::open(path)?;
+    if file.metadata()?.len() > MAX_FILE {
+        return Err(io::Error::other("too large"));
+    }
+    io::read_to_string(file)
+}
+
 pub struct Agent(UnixStream);
 
 impl Agent {
     pub fn connect() -> io::Result<Self> {
         let path = std::env::var_os("SSH_AUTH_SOCK")
+            .filter(|p| !p.is_empty())
             .ok_or_else(|| io::Error::other("no ssh agent: SSH_AUTH_SOCK is unset"))?;
         Ok(Self(UnixStream::connect(path)?))
     }
@@ -286,7 +320,11 @@ pub mod tests {
         let (sk, key) = sk_key(4);
         assert!(verify(&key, b"data", &sk_sign(&sk, b"data", USER_PRESENT)));
         assert!(!verify(&key, b"data", &sk_sign(&sk, b"data", 0)));
-        assert!(!verify(&key, b"other", &sk_sign(&sk, b"data", USER_PRESENT)));
+        assert!(!verify(
+            &key,
+            b"other",
+            &sk_sign(&sk, b"data", USER_PRESENT)
+        ));
     }
 
     // Signs with the real agent, which takes a touch: cargo test -- --ignored

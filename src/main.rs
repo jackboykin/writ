@@ -87,16 +87,8 @@ fn options() -> Option<Options> {
     (opts.process > 1).then_some(opts)
 }
 
-fn agent(opts: Options, mut tty: File) -> io::Result<()> {
+fn agent(opts: Options, tty: File) -> io::Result<()> {
     guard_signals();
-    // A lease lets polkit answer before it asks; a touch is quicker than a
-    // password, and without a key in the agent the password still works.
-    if !grant::valid() {
-        tty.write_all(b"touch to grant root for 4h\n")?;
-        if let Err(e) = grant::grant() {
-            tty.write_all(format!("{e}\n").as_bytes())?;
-        }
-    }
     let mut bus = Bus::system()?;
 
     let mut name = Writer::default();
