@@ -21,9 +21,12 @@
           fileset = lib.fileset.unions [./Cargo.toml ./Cargo.lock ./src];
         };
         cargoLock.lockFile = ./Cargo.lock;
+        nativeBuildInputs = [pkgs.pkg-config];
+        buildInputs = lib.optional pkgs.stdenv.hostPlatform.isLinux pkgs.pcsclite;
         postInstall = ''
           mv $out/bin/writ $out/bin/pkttyagent
           ln -s pkttyagent $out/bin/grant
+          ln -s pkttyagent $out/bin/writ-agent
           mkdir $out/lib/pam
           mv $out/lib/libwrit${pkgs.stdenv.hostPlatform.extensions.sharedLibrary} $out/lib/pam/pam_writ.so
         '';

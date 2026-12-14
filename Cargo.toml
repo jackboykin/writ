@@ -14,6 +14,7 @@ libc = "0.2"
 ml-dsa = { version = "0.1.3", default-features = false, features = ["getrandom"] }
 p256 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
 p384 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
+pcsc = "2.9"
 sha2 = "0.10"
 
 [profile.release]

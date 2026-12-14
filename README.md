@@ -49,6 +49,26 @@ Where sudo asks instead, as on macOS, a PAM module honors them. Put it first in 
 auth       sufficient     /path/to/lib/pam/pam_writ.so
 ```
 
+## Agent
+
+`writ-agent` is an ssh agent for the keys on a YubiKey's PIV applet. It asks no one: the PIN comes from a file, and consent is the card's touch.
+
+```
+$ writ-agent $XDG_RUNTIME_DIR/writ-agent PIN SEED
+```
+
+It offers up to two keys, read off the card for every request:
+
+- Slot 9a, ECDSA P-384, opened with the PIN in the file `PIN`. The agent tries the PIN only while every try is left, so a wrong PIN costs one try, never a second.
+- `ssh-mldsa44-ed25519`, OpenSSH's hybrid post-quantum key. Its Ed25519 half lives in slot 9c, and its ML-DSA-44 half grows from `SEED`, 32 random bytes in base64. Neither the card nor the seed alone can sign as it, so this slot wants no PIN:
+
+```
+$ head -c 32 /dev/urandom | base64 > SEED
+$ ykman piv keys generate -a ED25519 --pin-policy NEVER --touch-policy ALWAYS 9c -
+```
+
+Give both slots touch policy ALWAYS. Every signature is checked before it leaves, and logged with what it signs: a git commit, an ssh login, a grant. It needs pcscd, and holds the card only while it signs.
+
 ## Install
 
 Put the package before polkit's `pkttyagent` in `PATH`:

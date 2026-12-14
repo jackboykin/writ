@@ -13,7 +13,9 @@ use std::os::unix::net::UnixStream;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicI32, Ordering::SeqCst};
 
+mod agent;
 mod dbus;
+mod piv;
 
 use writ::grant;
 
@@ -33,6 +35,15 @@ struct Options {
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
     let name = args.first().and_then(|a| a.rsplit('/').next());
+    if name == Some("writ-agent") {
+        return match agent::main(&args[1..]) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("writ-agent: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if name == Some("grant") {
         return match grant::main(&args[1..]) {
             Ok(()) => ExitCode::SUCCESS,
