@@ -8,8 +8,9 @@ use std::os::unix::net::UnixStream;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
+use ml_dsa::MlDsa44;
 use p256::ecdsa::signature::Verifier;
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha512};
 
 pub const SIGNERS: &str = "/etc/writ/signers";
 const MAX_FILE: u64 = 1 << 16;
@@ -17,8 +18,12 @@ const REQUEST_IDENTITIES: u8 = 11;
 const IDENTITIES_ANSWER: u8 = 12;
 const SIGN_REQUEST: u8 = 13;
 const SIGN_RESPONSE: u8 = 14;
-const MAX_MESSAGE: usize = 1 << 18;
+pub const MAX_MESSAGE: usize = 1 << 18;
 const USER_PRESENT: u8 = 0x01;
+pub const HYBRID: &[u8] = b"ssh-mldsa44-ed25519";
+pub const MLDSA_KEY: usize = 1312;
+pub const MLDSA_SIG: usize = 2420;
+pub const COMPOSITE_LABEL: &[u8] = b"COMPSIG-MLDSA44-Ed25519-SHA512";
 
 pub fn sign(data: &[u8]) -> Result<(Vec<u8>, Vec<u8>), String> {
     let allowed = keys(&read(SIGNERS).map_err(|e| format!("{SIGNERS}: {e}"))?);
@@ -142,6 +147,12 @@ fn verify_inner(key: &[u8], data: &[u8], sig: &[u8]) -> Option<bool> {
             let sig = p384::ecdsa::Signature::from_scalars(r, s).ok()?;
             key.verify(data, &sig).is_ok()
         }
+        HYBRID => {
+            let key = k.string()?;
+            k.end()?;
+            s.end()?;
+            hybrid(key, data, rs)?
+        }
         b"sk-ecdsa-sha2-nistp256@openssh.com" => {
             k.expect(b"nistp256")?;
             let point = k.string()?;
@@ -158,6 +169,32 @@ fn verify_inner(key: &[u8], data: &[u8], sig: &[u8]) -> Option<bool> {
         }
         _ => false,
     })
+}
+
+/// What both halves of an ssh-mldsa44-ed25519 signature sign, per
+/// draft-ietf-lamps-pq-composite-sigs with an empty context.
+pub fn composite(data: &[u8]) -> Vec<u8> {
+    [
+        b"CompositeAlgorithmSignatures2025",
+        COMPOSITE_LABEL,
+        &[0],
+        &Sha512::digest(data),
+    ]
+    .concat()
+}
+
+fn hybrid(key: &[u8], data: &[u8], sig: &[u8]) -> Option<bool> {
+    let (mldsa_key, ed_key) = key.split_at_checked(MLDSA_KEY)?;
+    let (mldsa_sig, ed_sig) = sig.split_at_checked(MLDSA_SIG)?;
+    let mldsa_key = ml_dsa::VerifyingKey::<MlDsa44>::decode(&mldsa_key.try_into().ok()?);
+    let mldsa_sig = ml_dsa::Signature::<MlDsa44>::decode(&mldsa_sig.try_into().ok()?)?;
+    let ed_key = ed25519_dalek::VerifyingKey::from_bytes(ed_key.try_into().ok()?).ok()?;
+    let ed_sig = ed25519_dalek::Signature::from_bytes(ed_sig.try_into().ok()?);
+    let m = composite(data);
+    Some(
+        mldsa_key.verify_with_context(&m, COMPOSITE_LABEL, &mldsa_sig)
+            && ed_key.verify_strict(&m, &ed_sig).is_ok(),
+    )
 }
 
 fn ecdsa256(point: &[u8], data: &[u8], rs: &[u8]) -> Option<bool> {
@@ -191,33 +228,33 @@ pub fn put_string(buf: &mut Vec<u8>, s: &[u8]) {
     buf.extend_from_slice(s);
 }
 
-struct Reader<'a>(&'a [u8]);
+pub struct Reader<'a>(pub &'a [u8]);
 
 impl<'a> Reader<'a> {
-    fn u8(&mut self) -> Option<u8> {
+    pub fn u8(&mut self) -> Option<u8> {
         let (&b, rest) = self.0.split_first()?;
         self.0 = rest;
         Some(b)
     }
 
-    fn u32(&mut self) -> Option<u32> {
+    pub fn u32(&mut self) -> Option<u32> {
         let (n, rest) = self.0.split_first_chunk::<4>()?;
         self.0 = rest;
         Some(u32::from_be_bytes(*n))
     }
 
-    fn string(&mut self) -> Option<&'a [u8]> {
+    pub fn string(&mut self) -> Option<&'a [u8]> {
         let n = self.u32()? as usize;
         let (s, rest) = self.0.split_at_checked(n)?;
         self.0 = rest;
         Some(s)
     }
 
-    fn expect(&mut self, want: &[u8]) -> Option<()> {
+    pub fn expect(&mut self, want: &[u8]) -> Option<()> {
         (self.string()? == want).then_some(())
     }
 
-    fn end(&self) -> Option<()> {
+    pub fn end(&self) -> Option<()> {
         self.0.is_empty().then_some(())
     }
 }
@@ -339,6 +376,66 @@ pub mod tests {
         let sig = agent.sign(&key, b"writ test").unwrap();
         assert!(verify(&key, b"writ test", &sig));
         assert!(!verify(&key, b"writ tset", &sig));
+    }
+
+    fn vector(name: &str) -> Vec<u8> {
+        let json = include_str!("testdata/composite.json");
+        let at = json.find(&format!("\"{name}\": \"")).unwrap() + name.len() + 5;
+        BASE64
+            .decode(&json[at..at + json[at..].find('"').unwrap()])
+            .unwrap()
+    }
+
+    fn blob(kind: &[u8], body: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        put_string(&mut out, kind);
+        put_string(&mut out, body);
+        out
+    }
+
+    #[test]
+    fn hybrid_verifies_the_draft_vector() {
+        let (pk, m, s) = (vector("pk"), vector("m"), vector("s"));
+        assert!(verify(&blob(HYBRID, &pk), &m, &blob(HYBRID, &s)));
+        assert!(!verify(&blob(HYBRID, &pk), b"other", &blob(HYBRID, &s)));
+        let mut half = s.clone();
+        half[MLDSA_SIG + 1] ^= 1;
+        assert!(!verify(&blob(HYBRID, &pk), &m, &blob(HYBRID, &half)));
+        let with_context = vector("sWithContext");
+        assert!(!verify(
+            &blob(HYBRID, &pk),
+            &m,
+            &blob(HYBRID, &with_context)
+        ));
+    }
+
+    // ssh-keygen -t mldsa44-ed25519, then -Y sign: the key, what was signed,
+    // and the signature, as OpenSSH 10.6 put them on the wire.
+    #[test]
+    fn hybrid_verifies_openssh() {
+        let lines: Vec<_> = include_str!("testdata/openssh.txt")
+            .lines()
+            .map(|l| BASE64.decode(l).unwrap())
+            .collect();
+        let [key, data, sig] = &lines[..] else {
+            panic!()
+        };
+        assert!(verify(key, data, sig));
+        assert!(!verify(key, b"other", sig));
+    }
+
+    #[test]
+    fn hybrid_keys_grow_from_their_seeds() {
+        let (pk, sk) = (vector("pk"), vector("sk"));
+        use ml_dsa::Keypair;
+        let mldsa = ml_dsa::SigningKey::<MlDsa44>::from_seed(&sk[..32].try_into().unwrap());
+        let ed = ed25519_dalek::SigningKey::from_bytes(sk[32..].try_into().unwrap());
+        let grown = [
+            mldsa.verifying_key().encode().as_slice(),
+            ed.verifying_key().as_bytes(),
+        ]
+        .concat();
+        assert_eq!(grown, pk);
     }
 
     #[test]
