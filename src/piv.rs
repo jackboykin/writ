@@ -18,6 +18,7 @@ const GET_RESPONSE: u8 = 0xC0;
 const PIN: u8 = 0x80;
 const OK: u16 = 0x9000;
 const NO_KEY: u16 = 0x6A88;
+const NO_TOUCH: u16 = 0x6982;
 const NO_ANSWER: u16 = 0x6F00;
 
 pub struct Piv<'a>(&'a Transaction<'a>);
@@ -90,7 +91,10 @@ impl Piv<'_> {
         put_tlv(&mut body, 0x7C, &challenge);
         let reply = self
             .apdu(AUTHENTICATE, algorithm, slot, &body)
-            .map_err(|sw| format!("slot {slot:02x}: signing failed, {sw:04x}"))?;
+            .map_err(|sw| match sw {
+                NO_TOUCH => format!("slot {slot:02x}: no touch"),
+                sw => format!("slot {slot:02x}: signing failed, {sw:04x}"),
+            })?;
         let sig = tlv(&reply, 0x7C).and_then(|r| tlv(r, 0x82));
         Ok(sig.ok_or("malformed signature from the card")?.to_vec())
     }
